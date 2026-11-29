@@ -7,7 +7,7 @@ token = None
 
 root = tk.Tk()
 root.title("Король Артур и священный кубок")
-root.geometry("560x620")
+root.geometry("580x640")
 
 
 def clear_screen():
@@ -66,27 +66,50 @@ def login_screen():
 
 def game_screen():
   clear_screen()
+  shown_logs = []
 
   stats_label = tk.Label(root, text="Загрузка...", font=("Arial", 10, "bold"))
   stats_label.pack(pady=5)
 
-  inv_label = tk.Label(root, text="Инвентарь: пусто", wraplength=520)
+  inv_label = tk.Label(root, text="Инвентарь: пусто", wraplength=540)
   inv_label.pack(pady=2)
-
 
   btn_frame = tk.Frame(root)
   btn_frame.pack(pady=5)
 
-  log_text = tk.Text(root, height=12, width=65, state=tk.DISABLED)
-  log_text.pack(pady=5)
+  tk.Label(root, text="События мира:", font=("Arial", 9, "bold")).pack(
+      anchor="w", padx=25
+  )
+  log_text = tk.Text(root, height=10, width=65, state=tk.DISABLED)
+  log_text.pack(pady=3)
   log_text.tag_config("error", foreground="red")
   log_text.tag_config("info", foreground="blue")
+
+  tk.Label(root, text="Чат игроков:", font=("Arial", 9, "bold")).pack(
+      anchor="w", padx=25
+  )
+  log_text2 = tk.Text(root, height=9, width=65, state=tk.DISABLED)
+  log_text2.pack(pady=3)
+  log_text2.tag_config("error", foreground="red")
+  log_text2.tag_config("info", foreground="blue")
+
+  chat_frame = tk.Frame(root)
+  chat_frame.pack(pady=6)
+
+  chat_entry = tk.Entry(chat_frame, width=48)
+  chat_entry.pack(side=tk.LEFT, padx=4)
 
   def append_log(text, tag=None):
     log_text.config(state=tk.NORMAL)
     log_text.insert(tk.END, text + "\n", tag)
     log_text.see(tk.END)
     log_text.config(state=tk.DISABLED)
+
+  def append_log2(text, tag=None):
+    log_text2.config(state=tk.NORMAL)
+    log_text2.insert(tk.END, text + "\n", tag)
+    log_text2.see(tk.END)
+    log_text2.config(state=tk.DISABLED)
 
   def do_show_users():
     if not token:
@@ -111,6 +134,57 @@ def game_screen():
     except Exception as e:
       append_log(f"[Ошибка сети]: {e}", "error")
 
+  def do_show_leaders():
+    if not token:
+      return
+    try:
+      resp = requests.get(f"{BASE_URL}/state/{token}", timeout=2)
+      if resp.status_code == 200:
+        leaders = resp.json().get("leaderboard", [])
+        if leaders:
+          leaders_text = "\n".join(
+              f"{i}. {item['username']} — {item['score']}"
+              for i, item in enumerate(leaders, 1)
+          )
+          append_log(f"[Топ-5 лидеров]:\n{leaders_text}", "info")
+          messagebox.showinfo("Таблица лидеров", leaders_text)
+        else:
+          append_log("[Лидеры]: Список пока пуст.", "info")
+      else:
+        append_log(
+            f"[Ошибка {resp.status_code}]: Не удалось загрузить лидеров.",
+            "error",
+        )
+    except Exception as e:
+      append_log(f"[Ошибка сети]: {e}", "error")
+
+  def user_chat_message(event=None):
+    if not token:
+      return
+    msg = chat_entry.get().strip()
+    if not msg:
+      return
+    try:
+      resp = requests.post(
+          f"{BASE_URL}/chat/send",
+          json={"token": token, "comment": msg},
+          timeout=2,
+      )
+      if resp.status_code == 200:
+        chat_entry.delete(0, tk.END)
+        update_state()
+      else:
+        append_log2(
+            f"[Ошибка чата {resp.status_code}]: Не удалось отправить.", "error"
+        )
+    except Exception as e:
+      append_log2(f"[Ошибка сети]: {e}", "error")
+
+  chat_entry.bind("<Return>", user_chat_message)
+  tk.Button(
+      chat_frame, text="Отправить", command=user_chat_message, width=12
+  ).pack(side=tk.LEFT)
+
   def do_logout():
     global token
     if token:
@@ -126,11 +200,15 @@ def game_screen():
   tk.Button(btn_frame, text="Онлайн", command=do_show_users, width=10).pack(
       side=tk.LEFT, padx=4
   )
+  tk.Button(btn_frame, text="Лидеры", command=do_show_leaders, width=10).pack(
+      side=tk.LEFT, padx=4
+  )
   tk.Button(btn_frame, text="Выйти", command=do_logout, width=10).pack(
       side=tk.LEFT, padx=4
   )
 
   def update_state():
+    nonlocal shown_logs
     global token
     if not token:
       return
@@ -158,6 +236,16 @@ def game_screen():
               f" {p['location']} | Онлайн: {len(state['online_players'])}"
           )
       )
+
+      server_logs = state.get("logs", [])
+      if server_logs != shown_logs:
+        for line in server_logs:
+          if line not in shown_logs:
+            if line.startswith("[СИСТЕМА]:") or line.startswith("[МИР]:"):
+              append_log(line, "info")
+            else:
+              append_log2(line)
+        shown_logs = list(server_logs)
     except Exception:
       pass
 

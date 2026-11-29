@@ -51,7 +51,7 @@ class ChatReq(BaseModel):
 
 @app.post("/chat/send")
 def send_chat_message(data: ChatReq, db: Session = Depends(get_db)):
-    user = get_current_user(data, db)
+    user = get_current_user(data.token, db)
     text = data.comment.strip()
     
     if not text:
@@ -246,4 +246,3 @@ def show_users(token: str, db: Session = Depends(get_db)):
                 },
                 "online_players": online_names,
     }
-    
