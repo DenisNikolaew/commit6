@@ -1,10 +1,11 @@
 import uuid
 from datetime import datetime
+from typing import Optional
 from fastapi import FastAPI, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
-from models import engine, SessionLocal, init_db, User, UserSession, Character, Location, Item, Inventory
-from game_logic import player_attack, player_move, use_item, add_item
+from models import SessionLocal, init_db, User, UserSession, Character, Location, Item
+from game_logic import player_attack, player_move, use_item, exp_to_next
 
 app = FastAPI(title="Text RPG Server")
 init_db()
@@ -21,6 +22,13 @@ def get_db():
         db.close()
 
 
+def get_current_user(token: str, db: Session) -> User:
+    session = db.query(UserSession).filter(UserSession.session_token == token).first()
+    if not session:
+        raise HTTPException(status_code=401, detail="Сессия не найдена. Войдите заново.")
+    return session.user
+
+
 class AuthReq(BaseModel):
     username: str
     password: str
@@ -35,44 +43,62 @@ class AttackReq(BaseModel):
     token: str
     damage: int
     enemy_key: str
+    enemy_hp: int = 0
 
 
 class ItemReq(BaseModel):
     token: str
     item_id: int
+    enemy_key: Optional[str] = None
+    enemy_hp: int = 0
 
 
 class LogoutReq(BaseModel):
     token: str
 
+
 class ChatReq(BaseModel):
     token: str
     comment: str
 
-@app.post("/chat/send")
-def send_chat_message(data: ChatReq, db: Session = Depends(get_db)):
-    user = get_current_user(data.token, db)
-    text = data.comment.strip()
-    
-    if not text:
-        raise HTTPException(status_code=401, detail="Ошибка")
-    
-    char_user = user.character.character_name if user.character else user.username
-    WORLD_CHAT.append(f"{char_user}: {text}")
-    
-    if len(WORLD_CHAT) >= 50:
-        del WORLD_CHAT[:-50]
-        
-    return {"status": "ok"}
 
-def get_current_user(token: str, db: Session) -> User:
-    session = db.query(UserSession).filter(UserSession.session_token == token).first()
-    if not session:
-        raise HTTPException(
-            status_code=401,
-            detail="Сессия не найдена. Войдите заново."
-        )
-    return session.user
+def seed_locations():
+    db = SessionLocal()
+    try:
+        default_locations = [
+            "Таверна",
+            "Тёмный лес",
+            "Старая мельница",
+            "Заброшенные руины",
+            "Замок Камелот",
+        ]
+        for name in default_locations:
+            if not db.query(Location).filter(Location.location_name == name).first():
+                db.add(Location(location_name=name))
+        db.commit()
+    finally:
+        db.close()
+
+
+def seed_items():
+    db = SessionLocal()
+    try:
+        items = [
+            "Зелье здоровья",
+            "Священная граната",
+            "Эликсир силы",
+        ]
+        for name in items:
+            if not db.query(Item).filter(Item.item_name == name).first():
+                db.add(Item(item_name=name, item_quantity=1))
+        db.commit()
+    finally:
+        db.close()
+
+
+seed_locations()
+seed_items()
+
 
 @app.post("/register")
 def register(data: AuthReq, db: Session = Depends(get_db)):
@@ -92,7 +118,8 @@ def register(data: AuthReq, db: Session = Depends(get_db)):
     char = Character(
         character_name=data.username,
         character_health=100,
-        character_level=1
+        character_level=1,
+        character_exp=0,
     )
     db.add(char)
     db.flush()
@@ -101,7 +128,7 @@ def register(data: AuthReq, db: Session = Depends(get_db)):
         username=data.username,
         userpassword=data.password,
         character_id=char.character_id,
-        location_id=loc.location_id
+        location_id=loc.location_id,
     )
     db.add(new_user)
     db.commit()
@@ -113,7 +140,7 @@ def register(data: AuthReq, db: Session = Depends(get_db)):
 def login(data: AuthReq, db: Session = Depends(get_db)):
     user = db.query(User).filter(
         User.username == data.username,
-        User.userpassword == data.password
+        User.userpassword == data.password,
     ).first()
 
     if not user:
@@ -125,7 +152,7 @@ def login(data: AuthReq, db: Session = Depends(get_db)):
         session_token=token,
         user_id=user.user_id,
         created_at=datetime.utcnow(),
-        expires_at=None
+        expires_at=None,
     )
     db.add(new_session)
     db.commit()
@@ -138,13 +165,15 @@ def login(data: AuthReq, db: Session = Depends(get_db)):
 def get_state(token: str, db: Session = Depends(get_db)):
     user = get_current_user(token, db)
     char = user.character
+    if char is None:
+        raise HTTPException(status_code=404, detail="Персонаж не найден")
 
     now = datetime.utcnow()
     LAST_SEEN[user.username] = now
 
     online_names = [
         uname for uname, last_time in list(LAST_SEEN.items())
-        if (now - last_time).total_seconds() <= 4
+        if (now - last_time).total_seconds() <= 6
     ]
 
     leaders = db.query(Character).order_by(Character.character_level.desc()).limit(5).all()
@@ -155,11 +184,13 @@ def get_state(token: str, db: Session = Depends(get_db)):
             "username": char.character_name,
             "hp": char.character_health,
             "level": char.character_level,
+            "exp": char.character_exp or 0,
+            "exp_to_next": exp_to_next(char.character_level),
             "location": user.location.location_name if user.location else "Таверна",
             "inventory": [
                 {"id": inv.item.item_id, "name": inv.item.item_name, "count": inv.quantity}
                 for inv in char.inventory_items if inv.item
-            ]
+            ],
         },
         "locations": [{"id": l.location_id, "name": l.location_name} for l in locations],
         "online_players": online_names,
@@ -167,13 +198,13 @@ def get_state(token: str, db: Session = Depends(get_db)):
             {"username": c.character_name, "score": f"Ур. {c.character_level}"}
             for c in leaders
         ],
-        "logs": WORLD_CHAT[-10:]
+        "logs": WORLD_CHAT[-10:],
     }
 
 
 @app.post("/user/logout")
-def logout(user: LogoutReq, db: Session = Depends(get_db)):
-    session = db.query(UserSession).filter(UserSession.session_token == user.token).first()
+def logout(data: LogoutReq, db: Session = Depends(get_db)):
+    session = db.query(UserSession).filter(UserSession.session_token == data.token).first()
     if not session:
         raise HTTPException(status_code=404, detail="Сессия не найдена")
 
@@ -188,61 +219,59 @@ def logout(user: LogoutReq, db: Session = Depends(get_db)):
 @app.post("/user/move")
 def player_server_move(data: MoveReq, db: Session = Depends(get_db)):
     user = get_current_user(data.token, db)
-    message = player_move(user, data.location_id, db)
+    result = player_move(user, data.location_id, db)
 
     WORLD_CHAT.append(
         f"[МИР]: {user.character.character_name} перешел в новую локацию."
     )
-    return {"status": "ok", "message": message}
+    WORLD_CHAT[:] = WORLD_CHAT[-50:]
+    return result
 
 
 @app.post("/user/attack")
 def player_server_attack(data: AttackReq, db: Session = Depends(get_db)):
     user = get_current_user(data.token, db)
-    battle_result = player_attack(user, data.enemy_key, data.damage, db)
+    battle_result = player_attack(user, data.enemy_key, data.damage, data.enemy_hp, db)
     return {"status": "ok", **battle_result}
 
 
 @app.post("/user/use_item")
-def player_sever_use_item(data: ItemReq, db: Session = Depends(get_db)):
+def player_server_use_item(data: ItemReq, db: Session = Depends(get_db)):
     user = get_current_user(data.token, db)
-    result = use_item(user, db, data.item_id)
+    result = use_item(user, db, data.item_id, data.enemy_key, data.enemy_hp)
     return {"status": "ok", "result": result}
 
-def seed_locations():
-    db = SessionLocal()
-    try:
-        default_locations = [
-            "Таверна",
-            "Тёмный лес",
-            "Старая мельница",
-            "Заброшенные руины",
-            "Замок Камелот"
-        ]
-        for name in default_locations:
-            if not db.query(Location).filter(Location.location_name == name).first():
-                db.add(Location(location_name=name))
-        db.commit()
-    finally:
-        db.close()
 
-@app.get("/online/{token}")     
+@app.post("/chat/send")
+def send_chat_message(data: ChatReq, db: Session = Depends(get_db)):
+    user = get_current_user(data.token, db)
+    text = data.comment.strip()
+
+    if not text:
+        raise HTTPException(status_code=400, detail="Пустое сообщение")
+
+    char_user = user.character.character_name if user.character else user.username
+    WORLD_CHAT.append(f"{char_user}: {text}")
+    WORLD_CHAT[:] = WORLD_CHAT[-50:]
+    return {"status": "ok"}
+
+
+@app.get("/online/{token}")
 def show_users(token: str, db: Session = Depends(get_db)):
     user = get_current_user(token, db)
     char = user.character
-    
+    if char is None:
+        raise HTTPException(status_code=404, detail="Персонаж не найден")
+
     now = datetime.utcnow()
     LAST_SEEN[user.username] = now
-    
+
     online_names = [
         uname for uname, last_time in list(LAST_SEEN.items())
-        if (now - last_time).total_seconds() <= 4
+        if (now - last_time).total_seconds() <= 6
     ]
-    
+
     return {
-        "player": {
-                    "username": char.character_name,
-                    "level": char.character_level,
-                },
-                "online_players": online_names,
+        "player": {"username": char.character_name, "level": char.character_level},
+        "online_players": online_names,
     }

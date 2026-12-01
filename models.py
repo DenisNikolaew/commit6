@@ -1,6 +1,6 @@
 import urllib.parse
 from datetime import datetime
-from sqlalchemy import create_engine, Column, Integer, String, DateTime, ForeignKey
+from sqlalchemy import create_engine, Column, Integer, String, DateTime, ForeignKey, text
 from sqlalchemy.orm import declarative_base, sessionmaker, relationship
 
 SERVER = "localhost\\SQLEXPRESS"
@@ -17,14 +17,21 @@ params = urllib.parse.quote_plus(
 
 DATABASE_URL = f"mssql+pyodbc:///?odbc_connect={params}"
 
-engine = create_engine(DATABASE_URL)
+engine = create_engine(
+    DATABASE_URL,
+    pool_size=10,
+    max_overflow=20,
+    pool_pre_ping=True,
+)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
+
 
 class Location(Base):
     __tablename__ = "locations"
     location_id = Column(Integer, primary_key=True, index=True)
     location_name = Column(String(50), default="Таверна")
+
 
 class Character(Base):
     __tablename__ = "characters"
@@ -32,8 +39,10 @@ class Character(Base):
     character_name = Column(String(50), unique=True, index=True)
     character_health = Column(Integer, default=100)
     character_level = Column(Integer, default=1)
+    character_exp = Column(Integer, default=0)
 
     inventory_items = relationship("Inventory", back_populates="character")
+
 
 class User(Base):
     __tablename__ = "users"
@@ -47,12 +56,14 @@ class User(Base):
     character = relationship("Character")
     location = relationship("Location")
 
+
 class Item(Base):
     __tablename__ = "items"
     item_id = Column(Integer, primary_key=True, index=True)
     item_name = Column(String(50))
     item_quantity = Column(Integer)
     max_stack = Column(Integer, default=10)
+
 
 class Inventory(Base):
     __tablename__ = "inventory"
@@ -65,10 +76,11 @@ class Inventory(Base):
     character = relationship("Character", back_populates="inventory_items")
     item = relationship("Item")
 
+
 class UserSession(Base):
     __tablename__ = "usersessions"
     session_token = Column(String(100), primary_key=True, index=True)
-    user_id = Column(Integer, ForeignKey("users.user_id")) 
+    user_id = Column(Integer, ForeignKey("users.user_id"))
     created_at = Column(DateTime, default=datetime.utcnow)
     expires_at = Column(DateTime)
 
@@ -76,3 +88,9 @@ class UserSession(Base):
 
 def init_db():
     Base.metadata.create_all(bind=engine)
+    with engine.begin() as conn:
+        conn.execute(text("""
+            IF COL_LENGTH('characters', 'character_exp') IS NULL
+            ALTER TABLE characters ADD character_exp INT NOT NULL DEFAULT 0;
+        """))
+
