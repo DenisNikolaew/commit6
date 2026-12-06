@@ -153,6 +153,8 @@ def game_screen():
                 )
                 if resp.status_code == 200:
                     result = resp.json().get("result", "")
+                    if isinstance(result, dict):
+                        result = result.get("result", "")
                     append_log(f"[Предмет]: {result}", "info")
                     for line in result.split("\n"):
                         if line.strip():
@@ -178,7 +180,6 @@ def game_screen():
                 command=lambda iid=item["id"], iname=item["name"]: use_selected_item(iid, iname),
             ).pack(side=tk.RIGHT)
 
-    # --- БОЙ: пошаговый, нельзя закрыть/выйти, пока бой идёт ---
     def open_combat(enemy):
         if not token:
             return
@@ -187,7 +188,6 @@ def game_screen():
         win.geometry("360x360")
         win.transient(root)
         win.grab_set()
-        # крестик не закрывает окно, пока бой активен
         win.protocol("WM_DELETE_WINDOW", lambda: None)
 
         combat_state["enemy_key"] = enemy.get("key", "bandits")
@@ -207,6 +207,7 @@ def game_screen():
 
         log_box = tk.Text(win, height=7, width=42, state=tk.DISABLED)
         log_box.pack(pady=4)
+        
 
         def combat_log(text):
             log_box.config(state=tk.NORMAL)
@@ -242,26 +243,40 @@ def game_screen():
                 )
                 if resp.status_code == 200:
                     data = resp.json()
-                    for line in data.get("logs", []):
-                        combat_log(line)
-                        append_log(f"[Бой]: {line}", "combat")
-                    combat_state["enemy_hp"] = data.get("enemy_hp", combat_state["enemy_hp"])
+
+                    logs = data.get("logs", [])
+                    if isinstance(logs, str):
+                        logs = logs.split("\n")
+                    for line in logs:
+                        if line.strip():
+                            combat_log(line)
+                            append_log(f"[Бой]: {line}", "combat")
+
+                    new_enemy_hp = data.get("enemy_hp")
+                    if new_enemy_hp is not None:
+                        combat_state["enemy_hp"] = new_enemy_hp
+
                     hp_label.config(
                         text=f"Враг: {enemy.get('name', 'Враг')} — HP: {combat_state['enemy_hp']}"
                     )
+
                     exp = data.get("exp")
                     exp_next = data.get("exp_to_next")
                     if exp is not None and exp_next is not None:
                         exp_label.config(text=f"EXP: {exp} / {exp_next}")
 
-                    # завершение боя: враг мёртв ИЛИ герой мёртв
                     player_hp = data.get("player_hp")
                     if combat_state["enemy_hp"] <= 0:
                         finish_combat("Враг повержен!")
                     elif player_hp is not None and player_hp <= 0:
                         finish_combat("Вы погибли. Бой окончен.")
                 else:
-                    combat_log(f"Ошибка: {resp.json().get('detail', 'атака не удалась')}")
+                    detail = ""
+                    try:
+                        detail = resp.json().get("detail", "атака не удалась")
+                    except Exception:
+                        detail = "атака не удалась"
+                    combat_log(f"Ошибка: {detail}")
             except Exception as e:
                 combat_log(f"Ошибка сети: {e}")
 
@@ -269,8 +284,6 @@ def game_screen():
             do_inventory_dialog(on_use=on_item_used_in_combat)
 
         def on_item_used_in_combat(item_id, item_name):
-            # граната: сервер уже применил урон и вернул логи.
-            # если враг убит гранатой — combat_state["enemy_hp"] уже <= 0
             if combat_state.get("enemy_hp", 0) <= 0:
                 finish_combat("Враг повержен гранатой!")
 
@@ -279,7 +292,6 @@ def game_screen():
         retreat_btn = tk.Button(win, text="Отступить", command=win.destroy, width=14, state=tk.DISABLED)
         retreat_btn.pack(pady=3)
 
-    # --- КНОПКА "ИДТИ" ---
     def do_move_dialog():
         if not token:
             return
@@ -308,7 +320,10 @@ def game_screen():
                     append_log(f"[Перемещение]: {data.get('message')}", "info")
                     enemy = data.get("enemy")
                     if enemy:
-                        append_log(f"[Мир]: Здесь {enemy.get('name', 'враг')}!", "combat")
+                        if enemy.get("is_boss"):
+                            append_log(f"[Мир]: Здесь БОСС — {enemy.get('name', 'враг')}!", "error")
+                        else:
+                            append_log(f"[Мир]: Здесь {enemy.get('name', 'враг')}!", "combat")
                         open_combat(enemy)
                     else:
                         append_log("[Мир]: Вокруг спокойно.", "info")

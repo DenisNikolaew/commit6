@@ -5,7 +5,7 @@ from fastapi import FastAPI, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from models import SessionLocal, init_db, User, UserSession, Character, Location, Item
-from game_logic import player_attack, player_move, use_item, exp_to_next
+from game_logic import player_attack, player_move, use_item, exp_to_next, get_player_plus_hp
 
 app = FastAPI(title="Text RPG Server")
 init_db()
@@ -117,7 +117,7 @@ def register(data: AuthReq, db: Session = Depends(get_db)):
 
     char = Character(
         character_name=data.username,
-        character_health=100,
+        character_health= get_player_plus_hp(1),
         character_level=1,
         character_exp=0,
     )
