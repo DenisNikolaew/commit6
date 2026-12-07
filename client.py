@@ -68,7 +68,6 @@ def game_screen():
     clear_screen()
     shown_logs = []
     current_state = {}
-    # общее состояние боя — доступно и окну боя, и инвентарю (граната)
     combat_state = {"enemy_key": None, "enemy_hp": 0}
 
     def append_log(text, tag=None):
@@ -118,7 +117,6 @@ def game_screen():
     chat_entry = tk.Entry(chat_frame, width=50)
     chat_entry.pack(side=tk.LEFT, padx=4)
 
-    # --- ИНВЕНТАРЬ: открывается и из главного окна, и из окна боя ---
     def do_inventory_dialog(on_use=None):
         if not token:
             return
@@ -152,9 +150,12 @@ def game_screen():
                     timeout=3,
                 )
                 if resp.status_code == 200:
-                    result = resp.json().get("result", "")
+                    data = resp.json()
+                    result = data.get("result", "")
                     if isinstance(result, dict):
                         result = result.get("result", "")
+                    if "enemy_hp" in data:
+                        combat_state["enemy_hp"] = data["enemy_hp"]
                     append_log(f"[Предмет]: {result}", "info")
                     for line in result.split("\n"):
                         if line.strip():
@@ -207,7 +208,6 @@ def game_screen():
 
         log_box = tk.Text(win, height=7, width=42, state=tk.DISABLED)
         log_box.pack(pady=4)
-        
 
         def combat_log(text):
             log_box.config(state=tk.NORMAL)
@@ -284,6 +284,9 @@ def game_screen():
             do_inventory_dialog(on_use=on_item_used_in_combat)
 
         def on_item_used_in_combat(item_id, item_name):
+            hp_label.config(
+                text=f"Враг: {enemy.get('name', 'Враг')} — HP: {combat_state['enemy_hp']}"
+            )
             if combat_state.get("enemy_hp", 0) <= 0:
                 finish_combat("Враг повержен гранатой!")
 

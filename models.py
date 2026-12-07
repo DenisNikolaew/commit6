@@ -1,28 +1,21 @@
-import urllib.parse
 from datetime import datetime
-from sqlalchemy import create_engine, Column, Integer, String, DateTime, ForeignKey, text
+from sqlalchemy import create_engine, Column, Integer, String, DateTime, ForeignKey, text, event, inspect
 from sqlalchemy.orm import declarative_base, sessionmaker, relationship
 
-SERVER = "localhost\\SQLEXPRESS"
-DATABASE = "gameDB"
-DRIVER = "ODBC Driver 17 for SQL Server"
-
-params = urllib.parse.quote_plus(
-    f"DRIVER={{{DRIVER}}};"
-    f"DATABASE={DATABASE};"
-    f"SERVER={SERVER};"
-    f"Trusted_Connection=yes;"
-    f"TrustServerCertificate=yes;"
-)
-
-DATABASE_URL = f"mssql+pyodbc:///?odbc_connect={params}"
+DATABASE_URL = "sqlite:///./gameDB.db"
 
 engine = create_engine(
     DATABASE_URL,
-    pool_size=10,
-    max_overflow=20,
-    pool_pre_ping=True,
+    connect_args={"check_same_thread": False},
 )
+
+@event.listens_for(engine, "connect")
+def set_sqlite_pragma(dbapi_connection, connection_record):
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
+
+
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
@@ -86,11 +79,14 @@ class UserSession(Base):
 
     user = relationship("User")
 
+
 def init_db():
     Base.metadata.create_all(bind=engine)
-    with engine.begin() as conn:
-        conn.execute(text("""
-            IF COL_LENGTH('characters', 'character_exp') IS NULL
-            ALTER TABLE characters ADD character_exp INT NOT NULL DEFAULT 0;
-        """))
-
+    inspector = inspect(engine)
+    columns = [col["name"] for col in inspector.get_columns("characters")]
+    
+    if "character_exp" not in columns:
+        with engine.begin() as conn:
+            conn.execute(text(
+                "ALTER TABLE characters ADD COLUMN character_exp INTEGER NOT NULL DEFAULT 0"
+            ))

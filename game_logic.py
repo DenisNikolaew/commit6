@@ -10,7 +10,7 @@ enemy_list = {
         "damage": 10,
         "exp": 100,
         "drops": [
-            {"item_id": 1, "chance": 0.4, "count": 1},
+            {"item_id": 1, "chance": 0.9, "count": 1},
             {"item_id": 2, "chance": 0.15, "count": 1},
         ],
     },
@@ -19,7 +19,7 @@ enemy_list = {
         "health": 50,
         "damage": 15,
         "exp": 90,
-        "drops": [{"item_id": 1, "chance": 0.5, "count": 1}],
+        "drops": [{"item_id": 1, "chance": 0.9, "count": 1}],
     },
     "dark knight": {
         "name": "Темный рыцарь",
@@ -27,8 +27,8 @@ enemy_list = {
         "damage": 20,
         "exp": 120,
         "drops": [
-            {"item_id": 2, "chance": 0.35, "count": 1},
-            {"item_id": 3, "chance": 0.1, "count": 1},
+            {"item_id": 1, "chance": 0.9, "count": 1},
+            {"item_id": 3, "chance": 0.9, "count": 1},
         ],
     },
 }
@@ -40,8 +40,8 @@ boss_enemy = {
         "damage": 90,
         "exp": 300,
         "drops": [
-            {"item_id": 2, "chance": 0.75, "count": 2},
-            {"item_id": 3, "chance": 0.1, "count": 1},
+            {"item_id": 2, "chance": 0.9, "count": 2},
+            {"item_id": 3, "chance": 0.9, "count": 1},
         ]
     }
 }
@@ -53,7 +53,7 @@ DAMAGE_PER_LEVEL = 5
 
 
 def exp_to_next(level: int) -> int:
-    return LEVEL_BASE_EXP + (level - 1) * 100  # 100, 200, 300...
+    return LEVEL_BASE_EXP + (level - 1) * 100
 
 
 def get_player_damage(level: int) -> int:
@@ -61,7 +61,7 @@ def get_player_damage(level: int) -> int:
 
 
 def get_player_plus_hp(level: int) -> int:
-    return BASE_PLAYER_HEALTH + 20 * (level - 1)  # +20 HP за уровень
+    return BASE_PLAYER_HEALTH + 20 * (level - 1)
 
 
 def player_move(user: User, location_id: int, db: Session):
@@ -76,14 +76,13 @@ def player_move(user: User, location_id: int, db: Session):
     if random.random() < 0.35:
         char = user.character
 
-
         if char is not None and char.character_level >= 5 and random.random() < 0.10:
             enemy_key = random.choice(list(boss_enemy.keys()))
             enemy_data = boss_enemy[enemy_key]
         else:
             enemy_key = random.choice(list(enemy_list.keys()))
             enemy_data = enemy_list[enemy_key]
-            
+
         enemy = {
             "key": enemy_key,
             "name": enemy_data["name"],
@@ -110,7 +109,6 @@ def player_health(user: User, amount: int, db: Session):
 
 
 def player_attack(user: User, enemy_key: str, amount: int, enemy_hp: int, db: Session):
-    
     if enemy_hp <= 0:
         char = user.character
         logs = ["Враг уже повержен!"]
@@ -145,6 +143,12 @@ def player_attack(user: User, enemy_key: str, amount: int, enemy_hp: int, db: Se
 
     logs = []
     bonus_damage = amount if amount >= 40 else 0
+    if getattr(char, "character_buffed", False):
+        bonus_damage += getattr(char, "character_bonus_damage", 0)
+        char.character_buffed = False
+        char.character_bonus_damage = 0
+        db.commit()
+
     base_damage = get_player_damage(char.character_level) + bonus_damage
     player_dmg = random.randint(base_damage, base_damage + 4)
 
@@ -162,8 +166,8 @@ def player_attack(user: User, enemy_key: str, amount: int, enemy_hp: int, db: Se
             char.character_level += 1
             new_dmg = get_player_damage(char.character_level)
             new_health = get_player_plus_hp(char.character_level)
-            char.character_health = min(new_health, char.character_health)  # не лечим сверх максимума
-    
+            char.character_health = min(new_health, char.character_health)
+
             logs.append(
                 f"Уровень повышен! Теперь {char.character_level}. "
                 f"Базовый урон вырос до {new_dmg}–{new_dmg + 4}!"
@@ -257,6 +261,11 @@ def use_item(user: User, db: Session, item_id: int, enemy_key: str = None, enemy
 
     item_name = inv_record.item.item_name
 
+    if "зелье" in item_name.lower():
+        max_hp = get_player_plus_hp(char.character_level)
+        if char.character_health >= max_hp:
+            raise HTTPException(status_code=400, detail="Здоровье уже на максимуме — зелье не потрачено")
+
     if "граната" in item_name.lower() and not enemy_key:
         raise HTTPException(status_code=400, detail="Нет активного врага для гранаты")
 
@@ -268,20 +277,22 @@ def use_item(user: User, db: Session, item_id: int, enemy_key: str = None, enemy
     new_enemy_hp = enemy_hp
 
     if "зелье" in item_name.lower():
-        new_hp = player_health(user, 40, db)
+        new_hp = player_health(user, 60, db)
         effect_msg += f" Здоровье восстановлено до {new_hp}."
     elif "граната" in item_name.lower():
         if enemy_key and enemy_hp > 0:
-            enemy_hp -= 40
-            new_enemy_hp = enemy_hp
-            effect_msg += f" Священная граната наносит 40 урона. У врага осталось {max(0, enemy_hp)} HP."
-            if enemy_hp <= 0: 
+            new_enemy_hp = enemy_hp - 40
+            effect_msg += f" Священная граната наносит 40 урона. У врага осталось {max(0, new_enemy_hp)} HP."
+            if new_enemy_hp <= 0:
                 effect_msg += " Враг повержен!"
         else:
             effect_msg += " Нет активного врага для гранаты."
     elif "эликсир" in item_name.lower():
-        new_hp = player_health(user, 50, db)
-        effect_msg += f" Вы чувствуете прилив сил! Здоровье: {new_hp}."
+        new_hp = player_health(user, 70, db)
+        char.character_bonus_damage = 15
+        char.character_buffed = True
+        db.commit()
+        effect_msg += f" Прилив сил! Урон +15 на следующий бой. Здоровье: {new_hp}."
 
     db.commit()
     return {"result": effect_msg, "enemy_hp": new_enemy_hp}
